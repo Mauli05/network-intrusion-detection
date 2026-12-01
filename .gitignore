@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+data/raw/*
+!data/raw/README.md
+models/*
+!models/.gitkeep
+reports/*
+!reports/.gitkeep
+.pytest_cache/
+.env
