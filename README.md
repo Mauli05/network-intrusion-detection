@@ -1,4 +1,4 @@
-# ML Project 1 — AI-Powered Network Intrusion Detection System (NIDS)
+# AI-Powered Network Intrusion Detection System (NIDS)
 
 Detects known network attacks **and** never-seen-before (zero-day) behaviour in network flow data, using a
 hybrid of a supervised **XGBoost** classifier and an **autoencoder** anomaly detector trained only on benign traffic.
