@@ -20,13 +20,37 @@ log = logging.getLogger(__name__)
 
 
 class NIDSPredictor:
+    """Load a trained bundle and score new flows.
+
+    Wraps the classifier, label encoder, feature list, autoencoder, threshold
+    and alert engine saved by ``src.train`` into a single object usable from
+    the CLI, the FastAPI service and the Streamlit dashboard.
+    """
     def __init__(self, bundle_path: str | Path = config.BUNDLE_PATH):
+        """Load the joblib bundle written by ``src.train``.
+
+        Args:
+            bundle_path: Path to ``nids_bundle.joblib``.
+        """
         b = joblib.load(bundle_path)
         self.clf, self.enc, self.features = b["classifier"], b["encoder"], b["features"]
         self.ae, self.threshold, self.engine = b["autoencoder"], b["threshold"], b["engine"]
 
     def prepare(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Accept raw CIC rows (with leading spaces / inf / NaN) and return the model's feature matrix."""
+        """Convert raw CIC-format rows into the feature matrix the model expects.
+
+        Strips whitespace from column names, checks that every required feature
+        is present, coerces values to numeric and replaces ``inf`` / NaN with 0.
+
+        Args:
+            df: Raw flows (any extra columns are ignored).
+
+        Returns:
+            DataFrame containing exactly the model's feature columns.
+
+        Raises:
+            ValueError: If required feature columns are missing.
+        """
         df = df.rename(columns=lambda c: str(c).strip())
         missing = [f for f in self.features if f not in df.columns]
         if missing:
@@ -35,6 +59,19 @@ class NIDSPredictor:
         return X.replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
     def predict(self, df: pd.DataFrame, explain_top: int = 3, with_reasons: bool = True) -> pd.DataFrame:
+        """Score flows and return one alert row per flow.
+
+        Args:
+            df: Raw flows.
+            explain_top: Number of SHAP features listed per flow.
+            with_reasons: If ``True`` add a ``top_features`` column such as
+                ``"Flow Duration (+1.23); Bwd Packets/s (-0.45)"``.
+
+        Returns:
+            :meth:`AlertEngine.decide` output, plus ``top_features`` when requested
+            and the identifier columns (Source IP, Destination IP, Destination Port,
+            Timestamp) copied from the input when present, inserted at the front.
+        """
         X = self.prepare(df)
         proba = self.clf.predict_proba(X)
         out = self.engine.decide(proba, self.ae.score(X), self.threshold)
@@ -48,11 +85,30 @@ class NIDSPredictor:
         return out
 
     def predict_one(self, flow: dict) -> dict:
+        """Score a single flow given as a dict (used by the REST API).
+
+        Args:
+            flow: Mapping of feature name -> value.
+
+        Returns:
+            The single prediction row as a plain dict.
+        """
         return self.predict(pd.DataFrame([flow])).iloc[0].to_dict()
 
 
 def aggregate_alerts(pred: pd.DataFrame, window: str = "5min") -> pd.DataFrame:
-    """One alert per (source IP, alert type, time window) instead of one per flow."""
+    """Collapse per-flow alerts into one incident per (source IP, alert type, time window).
+
+    Args:
+        pred: Output of :meth:`NIDSPredictor.predict`; must contain ``alert``
+            and, to be useful, ``Source IP`` and optionally ``Timestamp``.
+        window: Pandas offset string used to bucket ``Timestamp`` (e.g. ``"5min"``).
+
+    Returns:
+        DataFrame with ``flows`` (alert count), ``max_confidence`` and
+        ``severity`` per incident, sorted by ``flows`` descending. Returns the
+        (empty) input unchanged if there are no alerts or no ``Source IP``.
+    """
     a = pred[pred["alert"]].copy()
     if a.empty or "Source IP" not in a.columns:
         return a
@@ -67,6 +123,7 @@ def aggregate_alerts(pred: pd.DataFrame, window: str = "5min") -> pd.DataFrame:
 
 
 def main() -> None:
+    """Command-line entry point: score a CSV, write per-flow predictions and print the top aggregated incidents."""
     ap = argparse.ArgumentParser(description="Score flows with the trained NIDS model")
     ap.add_argument("--input", required=True)
     ap.add_argument("--output", default=str(config.REPORTS_DIR / "predictions.csv"))
