@@ -31,6 +31,19 @@ log = logging.getLogger("nids.train")
 
 
 def split_data(df: pd.DataFrame, mode: str, test_days: list[str], test_size: float = 0.2):
+    """Split flows into train and test sets.
+
+    Args:
+        df: Cleaned flows with ``Family`` and ``Day`` columns.
+        mode: ``"day"`` for a time-based split (test = the given weekdays,
+            train = all other days) or ``"stratified"`` for a random split
+            stratified on ``Family``.
+        test_days: Weekday names used as the test set when ``mode == "day"``.
+        test_size: Test fraction for the stratified split.
+
+    Returns:
+        ``(train, test)`` DataFrames, both with a fresh RangeIndex.
+    """
     if mode == "day":
         test = df[df[config.DAY_COL].isin(test_days)]
         train = df[~df[config.DAY_COL].isin(test_days)]
@@ -42,6 +55,36 @@ def split_data(df: pd.DataFrame, mode: str, test_days: list[str], test_size: flo
 
 def run(data: str, split: str = "stratified", test_days=("Friday",), holdout=tuple(config.DEFAULT_HOLDOUT_FAMILIES),
         top_k: int = 30, n_estimators: int = 300, nrows: int | None = None, out_bundle=config.BUNDLE_PATH) -> dict:
+    """Run the full training pipeline and save the model bundle + reports.
+
+    Steps:
+        1. Load and clean the data.
+        2. Zero-day simulation: move the ``holdout`` families, and any family
+           with fewer than ``config.MIN_CLASS_SAMPLES`` rows, into a separate
+           ``zero_day`` set that the classifier never sees.
+        3. Split the remaining data into train / validation / test; families
+           that only appear in the test days are also treated as zero-day.
+        4. Feature selection on the training split.
+        5. Train the XGBoost classifier.
+        6. Train the autoencoder on BENIGN training flows and calibrate its
+           threshold on BENIGN validation flows.
+        7. Evaluate on test + zero-day sets (classifier metrics, alert metrics,
+           confusion matrix and anomaly histogram plots).
+        8. Save ``models/nids_bundle.joblib`` and ``reports/metrics.json``.
+
+    Args:
+        data: Folder (or file) with CIC-IDS2017-format CSVs.
+        split: ``"stratified"`` or ``"day"`` (see :func:`split_data`).
+        test_days: Weekdays used as the test set when ``split == "day"``.
+        holdout: Families removed from classifier training (zero-day simulation).
+        top_k: Number of features to keep.
+        n_estimators: XGBoost boosting rounds.
+        nrows: Optional row cap per file for quick experiments.
+        out_bundle: Destination path of the joblib bundle.
+
+    Returns:
+        Dictionary of metrics that was also written to ``reports/metrics.json``.
+    """
     t0 = time.time()
     config.MODELS_DIR.mkdir(exist_ok=True)
     config.REPORTS_DIR.mkdir(exist_ok=True)
@@ -118,6 +161,7 @@ def run(data: str, split: str = "stratified", test_days=("Friday",), holdout=tup
 
 
 def main() -> None:
+    """Command-line entry point: parse arguments, configure logging and call :func:`run`."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=str(config.DATA_SAMPLE), help="folder with CIC-IDS2017 CSV files")
     ap.add_argument("--split", choices=["stratified", "day"], default="stratified")
