@@ -13,7 +13,19 @@ log = logging.getLogger(__name__)
 
 
 def drop_correlated(X: pd.DataFrame, threshold: float = 0.95) -> list[str]:
-    """Return the columns to KEEP after removing one of each highly correlated pair."""
+    """Remove one column of every highly correlated feature pair.
+
+    Computes the absolute Pearson correlation matrix, walks its upper triangle
+    and drops any column whose correlation with an earlier column exceeds
+    ``threshold``. This reduces redundancy before importance ranking.
+
+    Args:
+        X: Numeric feature matrix.
+        threshold: Absolute correlation above which a column is dropped.
+
+    Returns:
+        Names of the columns to KEEP, in their original order.
+    """
     corr = X.corr().abs()
     upper = corr.where(np.triu(np.ones(corr.shape, dtype=bool), k=1))
     to_drop = [c for c in upper.columns if (upper[c] > threshold).any()]
@@ -23,7 +35,19 @@ def drop_correlated(X: pd.DataFrame, threshold: float = 0.95) -> list[str]:
 
 
 def rank_by_importance(X: pd.DataFrame, y: np.ndarray, top_k: int = 30) -> list[str]:
-    """Quick Random Forest to rank features; keep the top_k."""
+    """Rank features with a quick Random Forest and keep the top ``top_k``.
+
+    A small balanced ``RandomForestClassifier`` is fitted on ``X``/``y`` and its
+    ``feature_importances_`` are sorted in descending order.
+
+    Args:
+        X: Feature matrix (already correlation-filtered).
+        y: Encoded class labels.
+        top_k: Number of features to keep.
+
+    Returns:
+        The ``top_k`` most important column names, most important first.
+    """
     rf = RandomForestClassifier(n_estimators=150, max_depth=14, n_jobs=-1, class_weight="balanced",
                                 random_state=config.RANDOM_STATE)
     rf.fit(X, y)
@@ -34,5 +58,17 @@ def rank_by_importance(X: pd.DataFrame, y: np.ndarray, top_k: int = 30) -> list[
 
 
 def select_features(X: pd.DataFrame, y: np.ndarray, corr_threshold: float = 0.95, top_k: int = 30) -> list[str]:
+    """Full feature-selection pipeline: correlation filter, then importance ranking.
+
+    Args:
+        X: Numeric feature matrix of the training split.
+        y: Encoded class labels of the training split.
+        corr_threshold: Passed to :func:`drop_correlated`.
+        top_k: Maximum number of features to keep (capped at the number of
+            columns that survive the correlation filter).
+
+    Returns:
+        Final list of feature names used by the classifier and autoencoder.
+    """
     keep = drop_correlated(X, corr_threshold)
     return rank_by_importance(X[keep], y, top_k=min(top_k, len(keep)))
